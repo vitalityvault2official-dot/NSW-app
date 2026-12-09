@@ -33,9 +33,11 @@ jobs:
           git checkout fc350be~2
           git submodule update --init --recursive
 
-      - name: Fix C++ Tail and SD Include Path
+      - name: Fix C++ Tail and Linker Symbols
         run: |
           python3 - << 'EOF'
+          import glob
+
           p = "app/src/main/cpp/story_native_engine.cpp"
           txt = open(p).read()
           idx = txt.rfind("#ifdef HAS_SD_CPP")
@@ -106,12 +108,41 @@ jobs:
           """
           open(p, "w").write(txt[:idx] + tail)
 
+          shim = '#include "ggml-backend.h"\n#include "ggml-impl.h"\n\n'
+          for bf in glob.glob("app/src/main/cpp/stable-diffusion.cpp/ggml/src/ggml-backend.*"):
+              if not bf.endswith((".c", ".cpp")):
+                  continue
+              btxt = open(bf).read()
+              pos = btxt.find("ggml_backend_graph_compute_async_range(")
+              if pos != -1:
+                  start = btxt.rfind("\n", 0, pos) + 1
+                  b_open = btxt.find("{", pos)
+                  depth = 0
+                  for i in range(b_open, len(btxt)):
+                      if btxt[i] == "{":
+                          depth += 1
+                      elif btxt[i] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              shim += btxt[start:i+1] + "\n"
+                              break
+                  break
+          open("app/src/main/cpp/sd_ggml_shim.cpp", "w").write(shim)
+
           c = "app/src/main/cpp/CMakeLists.txt"
           s = open(c).read()
+          s = s.replace("story_native_engine.cpp", "story_native_engine.cpp\n    sd_ggml_shim.cpp", 1)
           target = "add_subdirectory(stable-diffusion.cpp EXCLUDE_FROM_ALL)"
-          patch = target + '\n    target_include_directories(stable-diffusion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/include")'
-          if target in s and "stable-diffusion.cpp/ggml/include" not in s:
-              open(c, "w").write(s.replace(target, patch))
+          patch = target + '''
+              target_include_directories(stable-diffusion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/include" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src")
+              target_include_directories(story_native_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/include" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src")
+              file(GLOB SD_GGML_EXT_SRC "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src/ggml-ext.c" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src/ggml-ext.cpp")
+              if(SD_GGML_EXT_SRC)
+                  target_sources(stable-diffusion PRIVATE ${SD_GGML_EXT_SRC})
+              endif()'''
+          if target in s and "SD_GGML_EXT_SRC" not in s:
+              s = s.replace(target, patch)
+          open(c, "w").write(s)
           EOF
 
       - name: Generate Debug Keystore
