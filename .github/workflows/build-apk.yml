@@ -28,11 +28,9 @@ jobs:
         run: |
           mkdir -p app/src/main/cpp
           git clone --depth 1 https://github.com/ggerganov/llama.cpp app/src/main/cpp/llama.cpp
-          git clone --depth 400 https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
+          git clone https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
           cd app/src/main/cpp/stable-diffusion.cpp
-          COMPAT_COMMIT=$(git log -n 1 -S "vae_decode_only" --format="%H")
-          echo "Using compatible SD commit: $COMPAT_COMMIT"
-          git checkout "$COMPAT_COMMIT"
+          git checkout fc350be~2
           git submodule update --init --recursive
 
       - name: Generate Debug Keystore
@@ -50,3 +48,4 @@ jobs:
         with:
           name: BengaliStoryStudio-ARM64
           path: app/build/outputs/apk/debug/app-debug.apk
+          
