@@ -11,6 +11,8 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef HAS_LLAMA_CPP
@@ -39,6 +41,39 @@ bool g_llama_backend_initialized = false;
 
 #ifdef HAS_SD_CPP
 sd_ctx_t* g_sd_ctx = nullptr;
+
+template <typename T, typename = void>
+struct has_flash_attn_field : std::false_type {};
+template <typename T>
+struct has_flash_attn_field<T, std::void_t<decltype(std::declval<T&>().flash_attn = true)>> : std::true_type {};
+
+template <typename ResT, typename = void>
+struct has_free_sd_res_1 : std::false_type {};
+template <typename ResT>
+struct has_free_sd_res_1<ResT, std::void_t<decltype(free_sd_image_generation_result(std::declval<ResT*>()))>> : std::true_type {};
+
+template <typename ResT, typename = void>
+struct has_free_sd_res_2 : std::false_type {};
+template <typename ResT>
+struct has_free_sd_res_2<ResT, std::void_t<decltype(sd_free_image_generation_result(std::declval<ResT*>()))>> : std::true_type {};
+
+template <typename ResT>
+void release_sd_result(ResT* res) {
+    if (res == nullptr) return;
+    if constexpr (has_free_sd_res_1<ResT>::value) {
+        free_sd_image_generation_result(res);
+    } else if constexpr (has_free_sd_res_2<ResT>::value) {
+        sd_free_image_generation_result(res);
+    } else {
+        if (res->images != nullptr) {
+            for (uint32_t i = 0; i < res->image_count; ++i) {
+                free(res->images[i].data);
+            }
+            free(res->images);
+        }
+        free(res);
+    }
+}
 #endif
 
 std::string jstring_to_std_string(JNIEnv* env, jstring jstr) {
@@ -104,9 +139,6 @@ void unload_sd_locked() {
 #endif
 }
 
-// ---------------------------------------------------------------------------
-// Minimal spec-compliant RGB/RGBA PNG writer using Android NDK libz
-// ---------------------------------------------------------------------------
 void write_be32(std::vector<uint8_t>& out, uint32_t value) {
     out.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
     out.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
@@ -135,7 +167,7 @@ bool write_png_file(const std::string& path, int width, int height, int channels
     std::vector<uint8_t> raw_scanlines(static_cast<size_t>(height) * (stride + 1));
     for (int y = 0; y < height; ++y) {
         size_t dst_row = static_cast<size_t>(y) * (stride + 1);
-        raw_scanlines[dst_row] = 0; // Filter type 0 (None)
+        raw_scanlines[dst_row] = 0;
         std::memcpy(&raw_scanlines[dst_row + 1], pixels + static_cast<size_t>(y) * stride, stride);
     }
 
@@ -158,21 +190,17 @@ bool write_png_file(const std::string& path, int width, int height, int channels
     static const uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     png.insert(png.end(), kPngSig, kPngSig + 8);
 
-    // IHDR chunk
     std::vector<uint8_t> ihdr;
     write_be32(ihdr, static_cast<uint32_t>(width));
     write_be32(ihdr, static_cast<uint32_t>(height));
-    ihdr.push_back(8); // Bit depth
-    ihdr.push_back(channels == 4 ? 6 : 2); // Color type: 6=RGBA, 2=RGB
-    ihdr.push_back(0); // Compression
-    ihdr.push_back(0); // Filter
-    ihdr.push_back(0); // Interlace
+    ihdr.push_back(8);
+    ihdr.push_back(channels == 4 ? 6 : 2);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
     append_png_chunk(png, "IHDR", ihdr.data(), ihdr.size());
 
-    // IDAT chunk
     append_png_chunk(png, "IDAT", compressed.data(), compressed.size());
-
-    // IEND chunk
     append_png_chunk(png, "IEND", nullptr, 0);
 
     std::ofstream out(path, std::ios::binary);
@@ -183,6 +211,57 @@ bool write_png_file(const std::string& path, int width, int height, int channels
     out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
     return out.good();
 }
+
+#ifdef HAS_SD_CPP
+template <typename Ctx, typename Params>
+bool synthesize_and_save_sd(
+    sd_image_t* (*fn)(Ctx*, const Params*),
+    Ctx* ctx,
+    const Params* params,
+    const std::string& output_path,
+    bool& saved_ok
+) {
+    sd_image_t* images = fn(ctx, params);
+    if (images == nullptr || images[0].data == nullptr) {
+        return false;
+    }
+    saved_ok = write_png_file(
+        output_path,
+        static_cast<int>(images[0].width),
+        static_cast<int>(images[0].height),
+        static_cast<int>(images[0].channel),
+        images[0].data
+    );
+    free(images[0].data);
+    free(images);
+    return true;
+}
+
+template <typename Ctx, typename Params, typename ResT>
+bool synthesize_and_save_sd(
+    bool (*fn)(Ctx*, const Params*, ResT**),
+    Ctx* ctx,
+    const Params* params,
+    const std::string& output_path,
+    bool& saved_ok
+) {
+    ResT* result = nullptr;
+    if (!fn(ctx, params, &result) || result == nullptr || result->image_count == 0 ||
+        result->images == nullptr || result->images[0].data == nullptr) {
+        release_sd_result(result);
+        return false;
+    }
+    saved_ok = write_png_file(
+        output_path,
+        static_cast<int>(result->images[0].width),
+        static_cast<int>(result->images[0].height),
+        static_cast<int>(result->images[0].channel),
+        result->images[0].data
+    );
+    release_sd_result(result);
+    return true;
+}
+#endif
 
 std::string build_bengali_story_prompt(
     const std::string& user_prompt,
@@ -249,7 +328,6 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeLoadLlm(
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     g_cancel_requested.store(false);
 
-    // Strictly unload SD and any previous LLM before loading new LLM
     unload_sd_locked();
     unload_llm_locked();
 
@@ -264,7 +342,7 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeLoadLlm(
     g_llama_backend_initialized = true;
 
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = 0; // Pure ARM64 NEON CPU execution
+    model_params.n_gpu_layers = 0;
     model_params.use_mmap = true;
     model_params.use_mlock = false;
 
@@ -380,7 +458,6 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeGenerateStory(
             generated_output.append(buf, static_cast<size_t>(n));
             utf8_pending.append(buf, static_cast<size_t>(n));
 
-            // Flush complete UTF-8 sequences to Java callback so Bengali graphemes don't split
             if (on_token_method != nullptr && !utf8_pending.empty()) {
                 uint8_t last = static_cast<uint8_t>(utf8_pending.back());
                 if ((last & 0x80) == 0 || (utf8_pending.size() >= 12)) {
@@ -440,7 +517,6 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeLoadSdModel(
     std::lock_guard<std::mutex> lock(g_engine_mutex);
     g_cancel_requested.store(false);
 
-    // Ensure LLM is completely freed before allocating SD buffers
     unload_llm_locked();
     unload_sd_locked();
 
@@ -454,10 +530,9 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeLoadSdModel(
     sd_ctx_params_init(&params);
     params.model_path = model_path.c_str();
     params.n_threads = threads > 0 ? threads : 4;
-    params.vae_decode_only = true;
-    params.keep_clip_on_cpu = true;
-    params.keep_vae_on_cpu = true;
-    params.flash_attn = true;
+    if constexpr (has_flash_attn_field<sd_ctx_params_t>::value) {
+        params.flash_attn = true;
+    }
 
     g_sd_ctx = new_sd_ctx(&params);
     if (g_sd_ctx == nullptr) {
@@ -513,22 +588,11 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeGenerateSceneImage(
     gen_params.sample_params.guidance.txt_cfg = 6.5f;
     gen_params.seed = static_cast<int64_t>(seed);
 
-    sd_image_t* images = generate_image(g_sd_ctx, &gen_params);
-    if (images == nullptr || images[0].data == nullptr) {
+    bool saved = false;
+    bool ok = synthesize_and_save_sd(&generate_image, g_sd_ctx, &gen_params, output_path, saved);
+    if (!ok) {
         return env->NewStringUTF("ERROR:Stable Diffusion failed to synthesize scene image.");
     }
-
-    bool saved = write_png_file(
-        output_path,
-        static_cast<int>(images[0].width),
-        static_cast<int>(images[0].height),
-        static_cast<int>(images[0].channel),
-        images[0].data
-    );
-
-    free(images[0].data);
-    free(images);
-
     if (!saved) {
         return env->NewStringUTF(("ERROR:Failed to write PNG file to " + output_path).c_str());
     }
