@@ -28,7 +28,10 @@ jobs:
         run: |
           mkdir -p app/src/main/cpp
           git clone --depth 1 https://github.com/ggerganov/llama.cpp app/src/main/cpp/llama.cpp
-          git clone --depth 1 --recursive https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
+          git clone https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
+          cd app/src/main/cpp/stable-diffusion.cpp
+          git checkout fc350be~2
+          git submodule update --init --recursive
 
       - name: Generate Debug Keystore
         run: |
