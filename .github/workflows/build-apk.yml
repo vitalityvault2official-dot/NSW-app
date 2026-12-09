@@ -30,14 +30,19 @@ jobs:
           git clone --depth 1 https://github.com/ggerganov/llama.cpp app/src/main/cpp/llama.cpp
           git clone --depth 1 --recursive https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
 
+      - name: Generate Debug Keystore
+        run: |
+          keytool -genkey -v -keystore app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleDebug
 
       - name: Upload Compiled APK
         uses: actions/upload-artifact@v4
         with:
           name: BengaliStoryStudio-ARM64
           path: app/build/outputs/apk/debug/app-debug.apk
+          
