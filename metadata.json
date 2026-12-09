@@ -1,0 +1,6 @@
+{
+  "name": "BengaliStoryStudio",
+  "description": "Offline ARM64 Bengali storytelling studio with local GGUF LLM inference, 2D anime scene generation, and multi-speaker voice synthesis.",
+  "requestFramePermissions": ["MICROPHONE"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

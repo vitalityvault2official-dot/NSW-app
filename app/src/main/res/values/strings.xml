@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">BengaliStoryStudio</string>
+    <string name="subtitle_studio">Offline ARM64 Story Engine</string>
+    <string name="select_llm_model">Select LLM Model (.gguf)</string>
+    <string name="select_sd_model">Select 2D Image Model (Optional)</string>
+    <string name="prompt_hint">Write a story premise in Bengali or English…</string>
+    <string name="btn_generate_story">Generate Story</string>
+    <string name="btn_listen_bengali">Listen (শুনুন)</string>
+    <string name="btn_stop_listening">Stop (থামুন)</string>
+    <string name="btn_next_part_bengali">Next Part (পরবর্তী পর্ব)</string>
+    <string name="voice_studio_title">Voice Studio</string>
+    <string name="tab_story">Story</string>
+    <string name="tab_models">Models</string>
+    <string name="tab_voices">Voices</string>
+</resources>
