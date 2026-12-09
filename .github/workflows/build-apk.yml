@@ -33,11 +33,32 @@ jobs:
           git checkout fc350be~2
           git submodule update --init --recursive
 
-      - name: Fix C++ Tail and Linker Symbols
+      - name: Build Isolated libstable-diffusion.so for ARM64
+        run: |
+          NDK_DIR=$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n 1)
+          cmake -S app/src/main/cpp/stable-diffusion.cpp -B build-sd \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSD_BUILD_SHARED_LIBS=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DSD_BUILD_EXAMPLES=OFF \
+            -DSD_BUILD_TESTS=OFF \
+            -DSD_BUILD_SERVER=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_VULKAN=OFF \
+            -DGGML_CUDA=OFF \
+            -DGGML_METAL=OFF \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic"
+          cmake --build build-sd --config Release -j$(nproc)
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          find build-sd -name "libstable-diffusion.so" -exec cp {} app/src/main/jniLibs/arm64-v8a/ \;
+
+      - name: Configure C++ Bridge and CMakeLists
         run: |
           python3 - << 'EOF'
-          import glob
-
           p = "app/src/main/cpp/story_native_engine.cpp"
           txt = open(p).read()
           idx = txt.rfind("#ifdef HAS_SD_CPP")
@@ -108,41 +129,75 @@ jobs:
           """
           open(p, "w").write(txt[:idx] + tail)
 
-          shim = '#include "ggml-backend.h"\n#include "ggml-impl.h"\n\n'
-          for bf in glob.glob("app/src/main/cpp/stable-diffusion.cpp/ggml/src/ggml-backend.*"):
-              if not bf.endswith((".c", ".cpp")):
-                  continue
-              btxt = open(bf).read()
-              pos = btxt.find("ggml_backend_graph_compute_async_range(")
-              if pos != -1:
-                  start = btxt.rfind("\n", 0, pos) + 1
-                  b_open = btxt.find("{", pos)
-                  depth = 0
-                  for i in range(b_open, len(btxt)):
-                      if btxt[i] == "{":
-                          depth += 1
-                      elif btxt[i] == "}":
-                          depth -= 1
-                          if depth == 0:
-                              shim += btxt[start:i+1] + "\n"
-                              break
-                  break
-          open("app/src/main/cpp/sd_ggml_shim.cpp", "w").write(shim)
+          cmake_code = """cmake_minimum_required(VERSION 3.22.1)
+          project(bengali_story_studio LANGUAGES C CXX)
 
-          c = "app/src/main/cpp/CMakeLists.txt"
-          s = open(c).read()
-          s = s.replace("story_native_engine.cpp", "story_native_engine.cpp\n    sd_ggml_shim.cpp", 1)
-          target = "add_subdirectory(stable-diffusion.cpp EXCLUDE_FROM_ALL)"
-          patch = target + '''
-              target_include_directories(stable-diffusion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/include" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src")
-              target_include_directories(story_native_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/include" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src")
-              file(GLOB SD_GGML_EXT_SRC "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src/ggml-ext.c" "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/ggml/src/ggml-ext.cpp")
-              if(SD_GGML_EXT_SRC)
-                  target_sources(stable-diffusion PRIVATE ${SD_GGML_EXT_SRC})
-              endif()'''
-          if target in s and "SD_GGML_EXT_SRC" not in s:
-              s = s.replace(target, patch)
-          open(c, "w").write(s)
+          set(CMAKE_CXX_STANDARD 17)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_C_STANDARD 11)
+
+          set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+          set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+          set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+          set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+          set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+          set(GGML_METAL OFF CACHE BOOL "" FORCE)
+          set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+          add_library(story_native_engine SHARED
+              story_native_engine.cpp
+          )
+
+          target_compile_options(story_native_engine PRIVATE
+              -O3
+              -fvisibility=hidden
+          )
+
+          if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/CMakeLists.txt")
+              set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+              set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+              set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+              set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+              set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+              set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
+              set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+
+              add_subdirectory(llama.cpp EXCLUDE_FROM_ALL)
+
+              target_include_directories(story_native_engine PRIVATE
+                  "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/include"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/ggml/include"
+              )
+              target_link_libraries(story_native_engine PRIVATE llama)
+              if(TARGET ggml)
+                  target_link_libraries(story_native_engine PRIVATE ggml)
+              endif()
+              target_compile_definitions(story_native_engine PRIVATE HAS_LLAMA_CPP=1)
+          endif()
+
+          set(PREBUILT_SD_SO "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libstable-diffusion.so")
+          if(EXISTS "${PREBUILT_SD_SO}")
+              add_library(stable_diffusion_prebuilt SHARED IMPORTED)
+              set_target_properties(stable_diffusion_prebuilt PROPERTIES IMPORTED_LOCATION "${PREBUILT_SD_SO}")
+              target_include_directories(story_native_engine PRIVATE
+                  "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/stable-diffusion.cpp/include"
+              )
+              target_link_libraries(story_native_engine PRIVATE stable_diffusion_prebuilt)
+              target_compile_definitions(story_native_engine PRIVATE HAS_SD_CPP=1)
+          endif()
+
+          find_library(log-lib log)
+          find_library(android-lib android)
+          find_library(z-lib z)
+
+          target_link_libraries(story_native_engine PRIVATE
+              ${log-lib}
+              ${android-lib}
+              ${z-lib}
+          )
+          """
+          open("app/src/main/cpp/CMakeLists.txt", "w").write(cmake_code)
           EOF
 
       - name: Generate Debug Keystore
@@ -161,4 +216,3 @@ jobs:
         with:
           name: BengaliStoryStudio-ARM64
           path: app/build/outputs/apk/debug/app-debug.apk
-          
