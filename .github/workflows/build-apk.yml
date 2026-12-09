@@ -28,14 +28,12 @@ jobs:
         run: |
           mkdir -p app/src/main/cpp
           git clone --depth 1 https://github.com/ggerganov/llama.cpp app/src/main/cpp/llama.cpp
-          git clone https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
-          cd app/src/main/cpp/stable-diffusion.cpp
-          git checkout fc350be~2
-          git submodule update --init --recursive
+          git clone --depth 1 --recursive https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
 
       - name: Generate Debug Keystore
         run: |
-          keytool -genkey -v -keystore app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          cp debug.keystore app/debug.keystore
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
