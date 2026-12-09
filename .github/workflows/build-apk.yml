@@ -1,0 +1,41 @@
+name: Build BengaliStoryStudio APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Clone llama.cpp and stable-diffusion.cpp
+        run: |
+          mkdir -p app/src/main/cpp
+          git clone --depth 1 https://github.com/ggerganov/llama.cpp app/src/main/cpp/llama.cpp
+          git clone --depth 1 --recursive https://github.com/leejet/stable-diffusion.cpp app/src/main/cpp/stable-diffusion.cpp
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload Compiled APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BengaliStoryStudio-ARM64
+          path: app/build/outputs/apk/debug/app-debug.apk
