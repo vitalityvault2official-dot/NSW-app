@@ -587,4 +587,104 @@ Java_com_story_studio_engine_NativeStoryBridge_nativeLoadSdModel(
 #ifdef HAS_SD_CPP
     sd_ctx_params_t params;
     sd_ctx_params_init(&params);
-  
+    params.model_path = model_path.c_str();
+    params.n_threads = threads > 0 ? threads : 4;
+    if constexpr (has_flash_attn_field<sd_ctx_params_t>::value) {
+        params.flash_attn = true;
+    }
+
+    g_sd_ctx = new_sd_ctx(&params);
+    if (g_sd_ctx == nullptr) {
+        return env->NewStringUTF("ERROR:Failed to initialize Stable Diffusion context (check model format or RAM).");
+    }
+
+    LOGI("Loaded Stable Diffusion 2D model successfully: %s", model_path.c_str());
+    return env->NewStringUTF("OK");
+#else
+    (void)threads;
+    return env->NewStringUTF(
+        "ERROR:stable-diffusion.cpp submodule was not found at app/src/main/cpp/stable-diffusion.cpp during NDK build."
+    );
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_story_studio_engine_NativeStoryBridge_nativeGenerateSceneImage(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring j_image_prompt,
+    jstring j_output_png_path,
+    jint width,
+    jint height,
+    jint steps,
+    jlong seed
+) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+
+    const std::string raw_prompt = jstring_to_std_string(env, j_image_prompt);
+    const std::string output_path = jstring_to_std_string(env, j_output_png_path);
+
+#ifdef HAS_SD_CPP
+    if (g_sd_ctx == nullptr) {
+        return env->NewStringUTF("ERROR:Stable Diffusion context is not loaded.");
+    }
+    if (g_cancel_requested.load()) {
+        return env->NewStringUTF("ERROR:Generation cancelled.");
+    }
+
+    const std::string styled_prompt =
+        "2D anime illustration, crisp lineart, warm atmospheric lighting, studio quality background art, " + raw_prompt;
+    const std::string negative_prompt =
+        "3d render, photorealistic, blurry, lowres, watermark, text, deformed, bad anatomy";
+
+    sd_img_gen_params_t gen_params;
+    sd_img_gen_params_init(&gen_params);
+    gen_params.prompt = styled_prompt.c_str();
+    gen_params.negative_prompt = negative_prompt.c_str();
+    gen_params.width = width > 0 ? width : 512;
+    gen_params.height = height > 0 ? height : 512;
+    gen_params.sample_params.sample_steps = steps > 0 ? steps : 12;
+    gen_params.sample_params.guidance.txt_cfg = 6.5f;
+    gen_params.seed = static_cast<int64_t>(seed);
+
+    bool saved = false;
+    bool ok = synthesize_and_save_sd(&generate_image, g_sd_ctx, &gen_params, output_path, saved);
+    if (!ok) {
+        return env->NewStringUTF("ERROR:Stable Diffusion failed to synthesize scene image.");
+    }
+    if (!saved) {
+        return env->NewStringUTF(("ERROR:Failed to write PNG file to " + output_path).c_str());
+    }
+    LOGI("Saved 512x512 2D scene PNG: %s", output_path.c_str());
+    return env->NewStringUTF("OK");
+#else
+    (void)raw_prompt;
+    (void)output_path;
+    (void)width;
+    (void)height;
+    (void)steps;
+    (void)seed;
+    return env->NewStringUTF(
+        "ERROR:stable-diffusion.cpp native submodule is not present in app/src/main/cpp/stable-diffusion.cpp."
+    );
+#endif
+}
+
+JNIEXPORT void JNICALL
+Java_com_story_studio_engine_NativeStoryBridge_nativeUnloadSdModel(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    std::lock_guard<std::mutex> lock(g_engine_mutex);
+    unload_sd_locked();
+}
+
+JNIEXPORT void JNICALL
+Java_com_story_studio_engine_NativeStoryBridge_nativeCancelGeneration(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    g_cancel_requested.store(true);
+}
+
+} // extern "C"
